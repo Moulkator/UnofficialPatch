@@ -74,6 +74,14 @@ var _static_watch_logged := false
 # Portail fantome courant (highlighte par DD mais couvert par un asset opaque),
 # publie dans ModMapData pour que transform_box_fix ignore les bascules vers lui.
 var _phantom_logged := false
+# Sprite cache for _topmost_object_at: object instance id -> its Sprite node.
+# Reading the C# "Sprite" property
+# marshals across the interop boundary; on large maps (thousands of objects)
+# doing it for every object on every mouse move was the main hover cost.
+# Cleared when the Objects container changes (level switch / map load) or when
+# it grows well beyond the child count (stale ids of deleted objects).
+var _spr_cache := {}
+var _spr_cache_owner := 0
 
 
 func initialize() -> void:
@@ -277,7 +285,14 @@ func _set_native_highlight(target, st) -> void:
 # place de ce que DD viserait, sinon null. Independant de highlighted : gere
 # aussi le cas ou un objet PLUS BAS est deja selectionne (DD montre alors sa
 # transform box et ne highlight plus rien au survol de l'objet du dessus).
-func _compute_correction(st, mouse):
+#
+# Performance : toutes les verifications gratuites sont faites AVANT le scan
+# des objets (O(nombre d'objets)). Le scan n'a lieu que si son resultat peut
+# servir : DD vise un objet (4) ou un PortalFree (2), ou rien n'est highlighte
+# alors qu'une selection existe (cas "box de l'objet du dessous"). Quand DD
+# vise un mur, un path, une lumiere, etc., le resultat etait de toute facon
+# ignore. force_scan (clic) desactive l'early-out "rien de highlighte".
+func _compute_correction(st, mouse, force_scan := false):
 	if bool(st.get("isDrawing")):
 		return null
 	# Filtre de TYPE : si "Objects" est decoche, ce mod (qui ne pioche que des
@@ -289,6 +304,22 @@ func _compute_correction(st, mouse):
 		return null
 	if _g.World == null or not is_instance_valid(_g.World):
 		return null
+	# Ce que DD viserait via son survol.
+	var h = st.get("highlighted")
+	var h_valid = h != null and typeof(h) == TYPE_OBJECT and is_instance_valid(h)
+	var ht = -1
+	if h_valid:
+		ht = int(h.get("Type"))
+		# DD vise un autre non-objet (mur, portail sur mur, lumiere, pattern,
+		# toit…) qui est prioritaire a cet endroit -> ne pas detourner.
+		if ht != 2 and ht != 4:
+			return null
+	var selected = st.get("Selected")
+	if not h_valid and not force_scan:
+		# Rien de highlighte et aucune selection : DD n'a rien trouve sous le
+		# curseur, il n'y a rien a corriger.
+		if not (selected is Array) or selected.empty():
+			return null
 	var level = _g.World.GetCurrentLevel()
 	if level == null:
 		return null
@@ -297,13 +328,9 @@ func _compute_correction(st, mouse):
 		return null
 	# Objet du sommet deja selectionne -> on laisse DD le manipuler (drag/resize
 	# via sa transform box), pas de re-selection.
-	var selected = st.get("Selected")
 	if selected is Array and selected.has(top):
 		return null
-	# Ce que DD viserait via son survol.
-	var h = st.get("highlighted")
-	if h != null and typeof(h) == TYPE_OBJECT and is_instance_valid(h):
-		var ht = int(h.get("Type"))
+	if h_valid:
 		if ht == 2:
 			# DD vise un freestanding portal (PortalFree). Son pick est teste AVANT
 			# les objets, donc il gagne meme quand un asset est dessine au-dessus
@@ -317,10 +344,6 @@ func _compute_correction(st, mouse):
 				return null
 			if _renders_above(portal, top) and _portal_pixel_opaque_at(portal, mouse):
 				return null
-		elif ht != 4:
-			# DD vise un autre non-objet (mur, portail sur mur, lumiere, pattern,
-			# toit…) qui est prioritaire a cet endroit -> ne pas detourner.
-			return null
 		var cur = h.get("Thing")
 		if cur == top:
 			return null   # DD vise deja le bon objet
@@ -368,32 +391,50 @@ func _publish_true_top(v) -> void:
 			_g.ModMapData["_slpf_true_top"] = v
 
 
+# Performance : ordre des tests du moins cher au plus cher. Le rect du sprite
+# (natif) elimine presque tous les objets ; le test pixel et l'appel C#
+# IsObjectLayerFiltered ne sont faits que pour les quelques objets sous le
+# curseur. Le Sprite de chaque objet est mis en cache (cf. _spr_cache).
 func _topmost_object_at(level, mouse, st):
 	var objs = level.get("Objects")
-	if objs == null:
+	if objs == null or not is_instance_valid(objs):
 		return null
+	var n = objs.get_child_count()
+	var owner_id = objs.get_instance_id()
+	if owner_id != _spr_cache_owner or _spr_cache.size() > n * 2 + 64:
+		_spr_cache.clear()
+		_spr_cache_owner = owner_id
+	var has_filter = st.has_method("IsObjectLayerFiltered")
 	var best = null
 	var best_z = -2147483648
 	var best_idx = -1
-	for child in objs.get_children():
-		if child == null or not is_instance_valid(child) or not (child is CanvasItem):
+	for i in range(n):
+		var child = objs.get_child(i)
+		if not (child is CanvasItem):
 			continue
-		if st.has_method("IsObjectLayerFiltered") and st.IsObjectLayerFiltered(child):
-			continue
-		var spr = child.get("Sprite")
-		if spr == null or not is_instance_valid(spr) or not spr.has_method("is_pixel_opaque"):
-			continue
+		var cid = child.get_instance_id()
+		var spr = _spr_cache.get(cid)
+		if spr == null or not is_instance_valid(spr):
+			# Pas en cache (ou Sprite remplace/libere) : relecture. Un objet sans
+			# Sprite exploitable n'est pas mis en cache (rare, ex. en cours de
+			# chargement) pour qu'il soit re-teste plus tard.
+			spr = child.get("Sprite")
+			if spr == null or typeof(spr) != TYPE_OBJECT or not is_instance_valid(spr) \
+					or not spr.has_method("is_pixel_opaque") or not spr.has_method("get_rect"):
+				continue
+			_spr_cache[cid] = spr
 		var lp = spr.to_local(mouse)
-		if spr.has_method("get_rect") and not spr.get_rect().has_point(lp):
+		if not spr.get_rect().has_point(lp):
 			continue
 		if not spr.is_pixel_opaque(lp):
 			continue
+		if has_filter and st.IsObjectLayerFiltered(child):
+			continue
 		var z = _effective_z(child)
-		var idx = child.get_index()
-		if z > best_z or (z == best_z and idx > best_idx):
+		if z > best_z or (z == best_z and i > best_idx):
 			best = child
 			best_z = z
-			best_idx = idx
+			best_idx = i
 	return best
 
 
@@ -519,7 +560,10 @@ func _on_input(event) -> void:
 	# selectionnait quand meme le portail invisible. Ici on re-nettoie juste
 	# avant que DD ne traite le press.
 	_clear_phantom_portal_highlight(st, mouse)
-	var top = _compute_correction(st, mouse)
+	# force_scan : au clic, highlighted peut avoir ete vide juste avant (portail
+	# fantome / thing cache) alors qu'un objet est bien sous le curseur. Un clic
+	# est rare, le scan complet ne coute rien ici.
+	var top = _compute_correction(st, mouse, true)
 	if top != null and is_instance_valid(top):
 		if not st.has_method("SelectThing"):
 			return

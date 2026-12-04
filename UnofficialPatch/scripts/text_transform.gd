@@ -241,7 +241,7 @@ func _try_filter_setup(attempt: int) -> void:
 	# Check if SelectToolPanel/Align is populated (has VBoxContainer children in align)
 	for child in anchor.get_children():
 		if str(child.get("ForceTool")) == "SelectTool":
-			var align = child.get_node_or_null("Divider/SelectToolPanel/Align")
+			var align = _tool_align("SelectTool", child)
 			if align != null and align.get_child_count() > 0:
 				_setup_texts_filter_delayed()
 				return
@@ -2392,7 +2392,7 @@ func _do_add_filter(anchor: Node) -> void:
 	for child in anchor.get_children():
 		if str(child.get("ForceTool")) != "SelectTool":
 			continue
-		var align = child.get_node_or_null("Divider/SelectToolPanel/Align")
+		var align = _tool_align("SelectTool", child)
 		if align == null:
 			print("[TextTransform] Filter: Align not found")
 			return
@@ -2637,3 +2637,22 @@ func _align_multi(mode: int) -> void:
 	if ttf != null:
 		ttf._save_align_data()
 	print("[TextTransform] Multi align (mode %d) applied to %d texts" % [mode, _selected_texts.size()])
+
+
+# Returns the Align container (the VBox holding the buttons) of a tool panel.
+# Asks DD for the panel instead of following the fixed path
+# "Divider/<Tool>Panel/Align": Resize Left Panel moves Align into its own
+# container, and the fixed path then finds nothing. The old path stays as a
+# fallback. `toolbar` is the Anchor child whose ForceTool is `tool_id`.
+func _tool_align(tool_id: String, toolbar: Node):
+	if _g != null and _g.Editor != null:
+		var toolset = _g.Editor.get("Toolset")
+		if toolset != null and toolset.has_method("GetToolPanel"):
+			var panel = toolset.GetToolPanel(tool_id)
+			if panel != null and is_instance_valid(panel):
+				var align = panel.get("Align")
+				if align != null and is_instance_valid(align):
+					return align
+	if toolbar == null or not is_instance_valid(toolbar):
+		return null
+	return toolbar.get_node_or_null("Divider/%sPanel/Align" % tool_id)

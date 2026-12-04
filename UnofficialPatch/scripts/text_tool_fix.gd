@@ -394,7 +394,7 @@ func _setup_panel() -> void:
 	var panel = null
 	for child in anchor_node.get_children():
 		if str(child.get("ForceTool")) == "TextTool":
-			panel = child.get_node_or_null("Divider/TextToolPanel/Align")
+			panel = _tool_align("TextTool", child)
 			break
 	if panel == null:
 		print("[TextToolFix] TextToolPanel Align not found")
@@ -1113,3 +1113,21 @@ func _reset_cursor() -> void:
 	if _cursor_active:
 		Input.set_custom_mouse_cursor(null, Input.CURSOR_ARROW)
 		_cursor_active = false
+
+# Returns the Align container (the VBox holding the buttons) of a tool panel.
+# Asks DD for the panel instead of following the fixed path
+# "Divider/<Tool>Panel/Align": Resize Left Panel moves Align into its own
+# container, and the fixed path then finds nothing. The old path stays as a
+# fallback. `toolbar` is the Anchor child whose ForceTool is `tool_id`.
+func _tool_align(tool_id: String, toolbar: Node):
+	if _g != null and _g.Editor != null:
+		var toolset = _g.Editor.get("Toolset")
+		if toolset != null and toolset.has_method("GetToolPanel"):
+			var panel = toolset.GetToolPanel(tool_id)
+			if panel != null and is_instance_valid(panel):
+				var align = panel.get("Align")
+				if align != null and is_instance_valid(align):
+					return align
+	if toolbar == null or not is_instance_valid(toolbar):
+		return null
+	return toolbar.get_node_or_null("Divider/%sPanel/Align" % tool_id)

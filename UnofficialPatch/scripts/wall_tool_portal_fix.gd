@@ -45,7 +45,14 @@ func initialize():
 	_wall_ep   = _wall_tool.get("EditPoints")
 	if _wall_ep != null and _wall_ep.has_signal("toggled"):
 		_wall_ep.connect("toggled", self, "_on_wall_edit_toggled")
-	if _wall_ep != null:
+	# Ask DD for the Wall Tool panel directly. Walking up from the EditPoints
+	# button breaks when another mod (e.g. Resize Left Panel) wraps the
+	# panel's Align in a container that is never hidden: the tool change was
+	# then never detected and the portal overlay stayed on screen.
+	var toolset = _g.Editor.get("Toolset")
+	if toolset != null and toolset.has_method("GetToolPanel"):
+		_wall_panel = toolset.GetToolPanel("WallTool")
+	if _wall_panel == null and _wall_ep != null:
 		var align = _wall_ep.get_parent()
 		if align != null:
 			_wall_panel = align.get_parent()

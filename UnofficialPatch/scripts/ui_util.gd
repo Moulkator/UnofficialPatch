@@ -278,13 +278,29 @@ func is_mouse_over_hud(listener_node: Node) -> bool:
 
 # DFS : le Control interactif le plus profond sous la souris gagne. Exclut le canvas
 # (Controls quasi plein écran) et les Controls en MOUSE_FILTER_IGNORE.
+#
+# Performance (large maps): the walk starts at tree.root and used to descend
+# into the map itself (Viewport2D -> World -> Level -> Objects/Paths/Lights...),
+# i.e. every placed asset was visited once per frame, each with an
+# is_visible_in_tree() call that climbs to the root. On a 10k-asset map this
+# cost ~12 ms/frame on its own. HUD Controls never live there, so we prune:
+#   - Node2D children of a Node2D: the map content (World -> Level -> Objects,
+#     Paths, Lights, Texts...). The World node itself is still visited so that
+#     CanvasLayer / Control children a mod may attach to it are still found.
+#   - Hidden CanvasItems: checked with .visible only. Since we descend from the
+#     root and stop at every hidden node, reaching a node implies all its
+#     ancestors are visible (same result as is_visible_in_tree, O(1)).
 func _find_hud_control_at(node: Node, mouse: Vector2, vp_size: Vector2, depth: int):
 	if depth > 8 or not is_instance_valid(node):
 		return null
-	if node is CanvasItem and not node.is_visible_in_tree():
+	if node is CanvasItem and not node.visible:
 		return null
+	var is_2d = node is Node2D
 	for i in node.get_child_count():
-		var found = _find_hud_control_at(node.get_child(i), mouse, vp_size, depth + 1)
+		var child = node.get_child(i)
+		if is_2d and child is Node2D:
+			continue
+		var found = _find_hud_control_at(child, mouse, vp_size, depth + 1)
 		if found != null:
 			return found
 	if node is Control and node.mouse_filter != Control.MOUSE_FILTER_IGNORE:
