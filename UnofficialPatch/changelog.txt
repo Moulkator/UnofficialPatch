@@ -1,5 +1,9 @@
 UNOFFICIAL PATCH
 
+1.7.6
+- Improved a bit selection for large maps with lots of assets
+- Fixed various compatibility issues with the Resize Left Panel mod from uchideshi (wall tool, text tool, selection tool...)
+
 1.7.5
 - Added the mouse wheel over the Set menu of the Prefab Tool to change set
 - Fixed lag using the overlay feature with the Roof Builder mod (needs Roof Builder 1.3.1)
